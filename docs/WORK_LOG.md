@@ -52,6 +52,10 @@ What has been done on EFM as a Service, and what comes next.
 
 It also covers architecture, the data model, the API, screens, security, operations and cost, a 26-week delivery plan and open risks. The editable working copy is a Claude Doc, linked from the top of the file.
 
+### Agent marketplace design (moved to agentic-economy-network)
+
+The design for a marketplace of agents from any industry lives in the agentic-economy-network repository, as [docs/product/enterprise-agent-marketplace-design.md](https://github.com/rvijayagopalan-dev/agentic-economy-network/blob/claude/agent-marketplace-design/docs/product/enterprise-agent-marketplace-design.md). EFM's 30 domain generators are planned as early listings in that marketplace.
+
 ## Before the first deploy
 
 - [ ] On Vercel, set `GOOGLE_CLIENT_ID`, `SESSION_SECRET` (32 or more random characters), `WORKSPACE_ALLOWED_EMAILS` and `ANTHROPIC_API_KEY`.
