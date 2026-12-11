@@ -1,70 +1,35 @@
-import Anthropic from '@anthropic-ai/sdk';
 import { DOMAIN_MAP } from '@/lib/prompts';
-import { ACADEMY_SECTIONS, buildAcademyPrompt } from '@/lib/academy';
+import { ACADEMY_SECTIONS, ACADEMY_SYSTEM_PROMPT, buildAcademyPrompt } from '@/lib/academy';
+import { checkRateLimit, jsonError, streamGeneration } from '@/lib/generation';
+import { getSession } from '@/lib/session';
 
-const client = new Anthropic();
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
+  const session = await getSession(request);
+  if (!session) return jsonError(401, 'Sign in to continue.');
+
+  let body: { domainId?: unknown; sectionId?: unknown };
   try {
-    const { domainId, sectionId } = await request.json();
-
-    const domain = DOMAIN_MAP[domainId];
-    if (!domain) {
-      return new Response(JSON.stringify({ error: `Unknown domain: ${domainId}` }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    const section = ACADEMY_SECTIONS.find((s) => s.id === sectionId);
-    if (!section) {
-      return new Response(JSON.stringify({ error: `Unknown section: ${sectionId}` }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    const prompt = buildAcademyPrompt(domain.name, sectionId);
-
-    const encoder = new TextEncoder();
-    const stream = new ReadableStream({
-      async start(controller) {
-        try {
-          const anthropicStream = await client.messages.stream({
-            model: 'claude-sonnet-4-6',
-            max_tokens: 8000,
-            system: `You are a World-Class Enterprise Architecture expert and ${domain.name} specialist with deep academic and practitioner knowledge. Produce comprehensive, well-structured content using markdown. Include tables, structured lists, specific examples, and real-world references. Be precise, authoritative, and thorough.`,
-            messages: [{ role: 'user', content: prompt }],
-          });
-
-          for await (const chunk of anthropicStream) {
-            if (
-              chunk.type === 'content_block_delta' &&
-              chunk.delta.type === 'text_delta'
-            ) {
-              controller.enqueue(encoder.encode(chunk.delta.text));
-            }
-          }
-          controller.close();
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Generation failed';
-          controller.enqueue(encoder.encode(`\n\n**Error:** ${msg}`));
-          controller.close();
-        }
-      },
-    });
-
-    return new Response(stream, {
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Transfer-Encoding': 'chunked',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    });
+    body = await request.json();
   } catch {
-    return new Response(JSON.stringify({ error: 'Invalid request body' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return jsonError(400, 'Invalid request body.');
   }
+
+  const domain = typeof body.domainId === 'string' ? DOMAIN_MAP[body.domainId] : undefined;
+  if (!domain) return jsonError(400, 'Unknown architecture domain.');
+  const section = ACADEMY_SECTIONS.find((s) => s.id === body.sectionId);
+  if (!section) return jsonError(400, 'Unknown academy section.');
+
+  const limit = checkRateLimit(session);
+  if (!limit.ok) {
+    return jsonError(429, 'Generation limit reached. Please try again later.', { 'Retry-After': String(limit.retryAfterSeconds) });
+  }
+
+  return streamGeneration({
+    system: ACADEMY_SYSTEM_PROMPT,
+    prompt: buildAcademyPrompt(domain, section.id),
+    maxTokens: 32000,
+    request,
+  });
 }

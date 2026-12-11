@@ -1,70 +1,47 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { buildDomainPrompt, DOMAIN_MAP, type ContextFields } from '@/lib/prompts';
+import { buildDomainPrompt, DOMAIN_MAP, FIELD_LIMITS, GENERATE_SYSTEM_PROMPT, type ContextFields } from '@/lib/prompts';
+import { checkRateLimit, jsonError, streamGeneration } from '@/lib/generation';
+import { getSession } from '@/lib/session';
 
-const client = new Anthropic();
+// Full foundation models are long. 300 s is the most the Vercel Hobby plan allows;
+// on Pro, raise this to 800 so the longest documents can finish.
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
+  const session = await getSession(request);
+  if (!session) return jsonError(401, 'Sign in to continue.');
+
+  let body: { domainId?: unknown; fields?: Partial<Record<keyof ContextFields, unknown>> };
   try {
-    const body = await request.json();
-    const { domainId, fields } = body as { domainId: string; fields: ContextFields };
-
-    const domain = DOMAIN_MAP[domainId];
-    if (!domain) {
-      return new Response(JSON.stringify({ error: `Unknown domain: ${domainId}` }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    if (!fields?.industry?.trim() || !fields?.objectives?.trim()) {
-      return new Response(JSON.stringify({ error: 'Industry and Strategic Objectives are required' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    const fullPrompt = buildDomainPrompt(domain, fields);
-
-    const encoder = new TextEncoder();
-    const stream = new ReadableStream({
-      async start(controller) {
-        try {
-          const anthropicStream = await client.messages.stream({
-            model: 'claude-sonnet-4-6',
-            max_tokens: 16000,
-            messages: [{ role: 'user', content: fullPrompt }],
-            system:
-              'You are a World-Class Enterprise Architecture Office. Produce comprehensive, structured, actionable outputs with clear headings, tables, maturity models, roadmaps, and governance artifacts. Use markdown formatting throughout. Be specific to the industry and organization context provided.',
-          });
-
-          for await (const chunk of anthropicStream) {
-            if (
-              chunk.type === 'content_block_delta' &&
-              chunk.delta.type === 'text_delta'
-            ) {
-              controller.enqueue(encoder.encode(chunk.delta.text));
-            }
-          }
-          controller.close();
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Generation failed';
-          controller.enqueue(encoder.encode(`\n\n**Error:** ${msg}`));
-          controller.close();
-        }
-      },
-    });
-
-    return new Response(stream, {
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Transfer-Encoding': 'chunked',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    });
+    body = await request.json();
   } catch {
-    return new Response(JSON.stringify({ error: 'Invalid request body' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return jsonError(400, 'Invalid request body.');
   }
+
+  const domain = typeof body.domainId === 'string' ? DOMAIN_MAP[body.domainId] : undefined;
+  if (!domain) return jsonError(400, 'Unknown architecture domain.');
+
+  const fields = {} as ContextFields;
+  for (const key of Object.keys(FIELD_LIMITS) as (keyof ContextFields)[]) {
+    const value = body.fields?.[key];
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (text.length > FIELD_LIMITS[key]) {
+      return jsonError(400, `${key} must be ${FIELD_LIMITS[key]} characters or fewer.`);
+    }
+    fields[key] = text;
+  }
+  if (!fields.industry || !fields.objectives) {
+    return jsonError(400, 'Industry and Strategic Objectives are required.');
+  }
+
+  const limit = checkRateLimit(session);
+  if (!limit.ok) {
+    return jsonError(429, 'Generation limit reached. Please try again later.', { 'Retry-After': String(limit.retryAfterSeconds) });
+  }
+
+  return streamGeneration({
+    system: GENERATE_SYSTEM_PROMPT,
+    prompt: buildDomainPrompt(domain, fields),
+    maxTokens: 64000,
+    request,
+  });
 }

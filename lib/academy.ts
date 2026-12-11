@@ -1,3 +1,5 @@
+import { DOMAIN_GUIDANCE, type ArchDomain } from '@/lib/prompts';
+
 export interface AcademySection {
   id: string;
   label: string;
@@ -84,7 +86,25 @@ export const SECTION_COLORS: Record<string, { badge: string; dot: string; border
   amber:   { badge: 'bg-amber-500/10 text-amber-300 border-amber-500/20',    dot: 'bg-amber-400',   border: 'border-amber-400/40' },
 };
 
-export function buildAcademyPrompt(domainName: string, sectionId: string): string {
+/** Stable instructions shared by every academy request (cached by the API). */
+export const ACADEMY_SYSTEM_PROMPT = `You are an enterprise architecture educator with deep academic and practitioner knowledge across all architecture domains. You write learning material for architects that is precise, well structured and practical.
+
+Rules:
+- Use markdown with a clear heading structure, tables and specific examples.
+- Be accurate. Name only standards, frameworks, books, papers, products and organisations that you are confident exist, with their real titles and authors. Do not invent citations, statistics, survey figures, analyst report titles or URLs. If you are unsure whether a work exists or of its details, leave it out; fewer correct entries are better than many doubtful ones.
+- Where an instruction asks for a fixed number of items, treat it as a target: give fewer rather than pad with weak or uncertain entries.
+- Complete every section you are asked for; keep the response dense rather than long-winded.`;
+
+export function buildAcademyPrompt(domain: ArchDomain, sectionId: string): string {
+  const domainName = domain.name;
+  const guidance = DOMAIN_GUIDANCE[domain.id];
+  const focus = guidance
+    ? `\n\nDomain focus for ${domainName}: ${guidance.focus}. Core frameworks and standards: ${guidance.frameworks}.`
+    : '';
+  return (buildSectionPrompt(domainName, sectionId) + focus);
+}
+
+function buildSectionPrompt(domainName: string, sectionId: string): string {
   const prompts: Record<string, string> = {
 
     context: `You are a World-Class ${domainName} expert and Enterprise Architect. Provide a comprehensive CONTEXT guide for ${domainName}.
@@ -380,7 +400,7 @@ Use formal notation, structured tables, and be precise with class and property d
 (List 8-10 analyst reports)
 
 ## 5. Influential Vendor Whitepapers & Reference Architectures
-| Title | Vendor | Year | Key Content | Download/URL |
+| Title | Vendor | Year | Key Content | Where to find it |
 |---|---|---|---|---|
 (List 10-12 vendor publications)
 
@@ -395,7 +415,7 @@ Use formal notation, structured tables, and be precise with class and property d
 IEEE, ACM, O'Reilly, KubeCon, re:Invent, etc. — list 10+
 
 ## 8. Open Source Projects & Documentation
-| Project | Maintainer | Purpose | Documentation URL | Community Size |
+| Project | Maintainer | Purpose | Home (organisation or foundation) | Maturity |
 |---|---|---|---|---|
 (List 8-10 key open source projects)
 
@@ -410,7 +430,7 @@ IEEE, ACM, O'Reilly, KubeCon, re:Invent, etc. — list 10+
 - Emerging areas being actively studied
 - Gaps in current literature
 
-Produce a comprehensive reference guide with all fields populated and specific titles.`,
+Produce a reference guide with specific, real titles. Include only works you are confident exist; if a detail such as the year is uncertain, write "n/a" rather than guess. Do not give URLs.`,
 
     'best-practices': `You are a World-Class ${domainName} practitioner and Enterprise Architect. Document comprehensive BEST PRACTICES for ${domainName}.
 

@@ -3,8 +3,11 @@
 import { useParams, useRouter } from 'next/navigation';
 import { useState, useRef, useCallback } from 'react';
 import { DOMAIN_MAP, ARCH_GROUPS } from '@/lib/prompts';
-import { ACADEMY_SECTIONS, SECTION_COLORS, type AcademySection } from '@/lib/academy';
+import { ACADEMY_SECTIONS, SECTION_COLORS } from '@/lib/academy';
 import { downloadAsPdf, downloadAsWord } from '@/lib/export';
+import { outcomeMessage, runGeneration } from '@/lib/readGeneration';
+import Markdown from '@/components/Markdown';
+import SignOutButton from '@/components/SignOutButton';
 
 type SectionState = 'idle' | 'generating' | 'done' | 'error';
 
@@ -18,10 +21,49 @@ export default function AcademyPage() {
   const [content, setContent] = useState<Record<string, string>>({});
   const [states, setStates] = useState<Record<string, SectionState>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [notices, setNotices] = useState<Record<string, string>>({});
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState<'pdf' | 'word' | null>(null);
   const abortRefs = useRef<Record<string, AbortController>>({});
   const contentRef = useRef<HTMLDivElement>(null);
+
+
+  const generateSection = useCallback(async (sectionId: string) => {
+    if (states[sectionId] === 'generating') return;
+
+    setStates((s) => ({ ...s, [sectionId]: 'generating' }));
+    setContent((c) => ({ ...c, [sectionId]: '' }));
+    setErrors((e) => ({ ...e, [sectionId]: '' }));
+    setNotices((n) => ({ ...n, [sectionId]: '' }));
+    setActiveSection(sectionId);
+
+    const ctrl = new AbortController();
+    abortRefs.current[sectionId] = ctrl;
+
+    try {
+      const result = await runGeneration('/api/academy', { domainId, sectionId }, ctrl.signal, (text) => {
+        setContent((c) => ({ ...c, [sectionId]: text }));
+        if (contentRef.current) contentRef.current.scrollTop = contentRef.current.scrollHeight;
+      });
+
+      const message = outcomeMessage(result.outcome);
+      setNotices((n) => ({ ...n, [sectionId]: message ?? '' }));
+      if (result.outcome === 'complete' || result.outcome === 'truncated') {
+        setStates((s) => ({ ...s, [sectionId]: 'done' }));
+      } else {
+        setStates((s) => ({ ...s, [sectionId]: 'error' }));
+      }
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') {
+        setStates((s) => ({ ...s, [sectionId]: 'error' }));
+        setErrors((e) => ({ ...e, [sectionId]: (err as Error).message }));
+      } else {
+        setStates((s) => ({ ...s, [sectionId]: 'idle' }));
+      }
+    } finally {
+      delete abortRefs.current[sectionId];
+    }
+  }, [domainId, states]);
 
   if (!domain) {
     return (
@@ -37,55 +79,6 @@ export default function AcademyPage() {
   }
 
   const group = ARCH_GROUPS.find((g) => g.id === domain.groupId);
-
-  const generateSection = useCallback(async (sectionId: string) => {
-    if (states[sectionId] === 'generating') return;
-
-    setStates((s) => ({ ...s, [sectionId]: 'generating' }));
-    setContent((c) => ({ ...c, [sectionId]: '' }));
-    setErrors((e) => ({ ...e, [sectionId]: '' }));
-    setActiveSection(sectionId);
-
-    const ctrl = new AbortController();
-    abortRefs.current[sectionId] = ctrl;
-
-    try {
-      const res = await fetch('/api/academy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domainId, sectionId }),
-        signal: ctrl.signal,
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: 'Generation failed' }));
-        throw new Error(err.error || 'Generation failed');
-      }
-
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let accumulated = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        accumulated += decoder.decode(value, { stream: true });
-        setContent((c) => ({ ...c, [sectionId]: accumulated }));
-        if (contentRef.current) contentRef.current.scrollTop = contentRef.current.scrollHeight;
-      }
-
-      setStates((s) => ({ ...s, [sectionId]: 'done' }));
-    } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
-        setStates((s) => ({ ...s, [sectionId]: 'error' }));
-        setErrors((e) => ({ ...e, [sectionId]: (err as Error).message }));
-      } else {
-        setStates((s) => ({ ...s, [sectionId]: 'idle' }));
-      }
-    } finally {
-      delete abortRefs.current[sectionId];
-    }
-  }, [domainId, states]);
 
   const stopSection = (sectionId: string) => {
     abortRefs.current[sectionId]?.abort();
@@ -182,6 +175,7 @@ export default function AcademyPage() {
             >
               {isAnyGenerating ? 'Generating…' : doneCount === ACADEMY_SECTIONS.length ? 'All done' : 'Generate All'}
             </button>
+            <SignOutButton />
           </div>
         </div>
       </header>
@@ -285,7 +279,7 @@ export default function AcademyPage() {
             </div>
 
             <div className="flex items-center gap-2 flex-shrink-0">
-              {currentContent && !isAnyGenerating && (
+              {currentContent && currentState === 'done' && !isAnyGenerating && (
                 <>
                   <button onClick={copySection} className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg transition-colors">
                     {copied ? 'Copied!' : 'Copy'}
@@ -337,8 +331,13 @@ export default function AcademyPage() {
             )}
 
             {currentState === 'error' && errors[activeSection] && (
-              <div className="bg-red-900/30 border border-red-700/50 rounded-xl p-4 text-red-300 text-sm mb-4">
+              <div role="alert" className="bg-red-900/30 border border-red-700/50 rounded-xl p-4 text-red-300 text-sm mb-4">
                 {errors[activeSection]}
+              </div>
+            )}
+            {currentState !== 'generating' && notices[activeSection] && (
+              <div role="status" className="bg-amber-900/30 border border-amber-700/50 rounded-xl p-4 text-amber-200 text-sm mb-4">
+                {notices[activeSection]}
               </div>
             )}
 
@@ -352,7 +351,7 @@ export default function AcademyPage() {
                 )}
                 {currentContent && (
                   <div className="prose-custom">
-                    <MarkdownRenderer content={currentContent} />
+                    <Markdown content={currentContent} />
                     {currentState === 'generating' && (
                       <span className="inline-flex items-center gap-1.5 text-xs text-blue-400 ml-2">
                         <span className="relative flex h-1.5 w-1.5">
@@ -370,150 +369,4 @@ export default function AcademyPage() {
       </div>
     </div>
   );
-}
-
-// ─── Markdown renderer ────────────────────────────────────────────────────────
-
-function MarkdownRenderer({ content }: { content: string }) {
-  const lines = content.split('\n');
-  const elements: React.ReactNode[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-
-    if (line.startsWith('# ')) {
-      elements.push(
-        <h1 key={i} className="text-2xl font-bold text-white mt-8 mb-4 pb-3 border-b border-slate-700">
-          {line.slice(2)}
-        </h1>
-      );
-    } else if (line.startsWith('## ')) {
-      elements.push(
-        <h2 key={i} className="text-xl font-bold text-blue-300 mt-7 mb-3">{line.slice(3)}</h2>
-      );
-    } else if (line.startsWith('### ')) {
-      elements.push(
-        <h3 key={i} className="text-base font-semibold text-slate-200 mt-5 mb-2">{line.slice(4)}</h3>
-      );
-    } else if (line.startsWith('#### ')) {
-      elements.push(
-        <h4 key={i} className="text-sm font-semibold text-slate-300 mt-4 mb-1">{line.slice(5)}</h4>
-      );
-    } else if (/^[-*] /.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^[-*] /.test(lines[i])) { items.push(lines[i].slice(2)); i++; }
-      elements.push(
-        <ul key={`ul${i}`} className="list-disc list-inside space-y-1.5 text-slate-300 text-sm my-3 ml-3">
-          {items.map((item, j) => <li key={j} dangerouslySetInnerHTML={{ __html: inlineFormat(item) }} />)}
-        </ul>
-      );
-      continue;
-    } else if (/^\d+\.\s/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\d+\.\s/.test(lines[i])) { items.push(lines[i].replace(/^\d+\.\s/, '')); i++; }
-      elements.push(
-        <ol key={`ol${i}`} className="list-decimal list-inside space-y-1.5 text-slate-300 text-sm my-3 ml-3">
-          {items.map((item, j) => <li key={j} dangerouslySetInnerHTML={{ __html: inlineFormat(item) }} />)}
-        </ol>
-      );
-      continue;
-    } else if (/^- \[[ x]\]/.test(line)) {
-      // Checkbox list
-      const items: { checked: boolean; text: string }[] = [];
-      while (i < lines.length && /^- \[[ x]\]/.test(lines[i])) {
-        const checked = lines[i][3] === 'x';
-        items.push({ checked, text: lines[i].slice(6) });
-        i++;
-      }
-      elements.push(
-        <ul key={`chk${i}`} className="space-y-2 my-3 ml-1">
-          {items.map((item, j) => (
-            <li key={j} className="flex items-start gap-2.5 text-sm">
-              <span className={`mt-0.5 flex-shrink-0 w-4 h-4 rounded border flex items-center justify-center text-[10px] ${
-                item.checked
-                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
-                  : 'border-slate-600'
-              }`}>
-                {item.checked && '✓'}
-              </span>
-              <span className={item.checked ? 'text-slate-400 line-through' : 'text-slate-300'}
-                dangerouslySetInnerHTML={{ __html: inlineFormat(item.text) }} />
-            </li>
-          ))}
-        </ul>
-      );
-      continue;
-    } else if (/^-{3,}$/.test(line.trim()) || /^={3,}$/.test(line.trim())) {
-      elements.push(<hr key={i} className="border-slate-700 my-6" />);
-    } else if (line.startsWith('> ')) {
-      elements.push(
-        <blockquote key={i} className="border-l-4 border-blue-500 pl-4 italic text-slate-400 text-sm my-4 py-1">
-          {line.slice(2)}
-        </blockquote>
-      );
-    } else if (line.startsWith('```')) {
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].startsWith('```')) { codeLines.push(lines[i]); i++; }
-      elements.push(
-        <pre key={`code${i}`} className="bg-slate-900 border border-slate-700/50 rounded-xl p-4 text-xs text-green-300 overflow-x-auto my-4">
-          <code>{codeLines.join('\n')}</code>
-        </pre>
-      );
-    } else if (line.startsWith('|')) {
-      const tableLines: string[] = [];
-      while (i < lines.length && lines[i].startsWith('|')) { tableLines.push(lines[i]); i++; }
-      if (tableLines.length >= 2) {
-        const headers = tableLines[0].split('|').filter(Boolean).map((h) => h.trim());
-        const rows = tableLines.slice(2)
-          .filter((r) => !/^\|[\s:|-]+\|$/.test(r))
-          .map((row) => row.split('|').filter(Boolean).map((c) => c.trim()));
-        elements.push(
-          <div key={`tbl${i}`} className="overflow-x-auto my-5">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-800/80">
-                  {headers.map((h, j) => (
-                    <th key={j} className="border border-slate-700 px-3 py-2.5 text-left text-slate-200 font-semibold whitespace-nowrap">
-                      <span dangerouslySetInnerHTML={{ __html: inlineFormat(h) }} />
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row, j) => (
-                  <tr key={j} className={`${j % 2 === 0 ? 'bg-slate-900/60' : 'bg-slate-800/30'} hover:bg-slate-800/60 transition-colors`}>
-                    {row.map((cell, k) => (
-                      <td key={k} className="border border-slate-700/60 px-3 py-2 text-slate-300 align-top"
-                        dangerouslySetInnerHTML={{ __html: inlineFormat(cell) }} />
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      }
-      continue;
-    } else if (line.trim() === '') {
-      elements.push(<div key={i} className="h-2" />);
-    } else {
-      elements.push(
-        <p key={i} className="text-slate-300 text-sm leading-relaxed"
-          dangerouslySetInnerHTML={{ __html: inlineFormat(line) }} />
-      );
-    }
-
-    i++;
-  }
-
-  return <div className="space-y-1 max-w-none">{elements}</div>;
-}
-
-function inlineFormat(text: string): string {
-  return text
-    .replace(/\*\*(.+?)\*\*/g, '<strong class="text-white font-semibold">$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em class="text-slate-200 not-italic font-medium">$1</em>')
-    .replace(/`(.+?)`/g, '<code class="bg-slate-700/80 px-1.5 py-0.5 rounded text-[11px] text-emerald-300 font-mono">$1</code>');
 }
