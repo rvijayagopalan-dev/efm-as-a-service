@@ -106,3 +106,8 @@ Open [http://localhost:3000](http://localhost:3000) and sign in with Google.
 ## Framework Alignment
 
 Generated models apply industry standards including TOGAF, ArchiMate, BIZBOK, DAMA-DMBOK, ITIL, COBIT, NIST, ISO 27001, ISO 42001, FinOps, Data Mesh, MLOps, LLMOps, and AgentOps.
+
+## Project Docs
+
+- [Work log](docs/WORK_LOG.md): what has been done, deploy checklist and next steps.
+- [Enterprise workspace design](docs/design/enterprise-workspace-design.md): current state, constrained decisions and stakeholder alignment.
