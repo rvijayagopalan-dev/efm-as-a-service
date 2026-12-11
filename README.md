@@ -1,11 +1,12 @@
 # Enterprise Foundation Model Generator
 
-A Next.js application that transforms organisation context into complete architecture foundation models across 30 enterprise architecture domains — powered by Claude Sonnet 4.6.
+A Next.js application that transforms organisation context into complete architecture foundation models across 30 enterprise architecture domains — powered by Claude Opus 5.5. Access is limited to signed-in Google accounts.
 
 ## Overview
 
-Select an architecture domain, provide your organisation context (Industry, Organisation, Region, Regulations, Strategic Objectives), and generate a comprehensive Foundation Model covering 18 deliverables:
+Select an architecture domain, provide your organisation context (Industry, Organisation, Region, Regulations, Strategic Objectives), and generate a comprehensive Foundation Model. Each domain has its own focus, frameworks and key decisions built into the prompt (`DOMAIN_GUIDANCE` in `lib/prompts.ts`). The document has 19 sections:
 
+- Executive Summary
 - Strategy & Vision
 - Current State Assessment
 - Target State Architecture
@@ -45,8 +46,9 @@ Generated outputs can be downloaded as:
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 20+
 - An [Anthropic API key](https://console.anthropic.com/)
+- A Google OAuth client ID (the same one the portfolio workspace uses works)
 
 ### Installation
 
@@ -56,11 +58,17 @@ npm install
 
 ### Configuration
 
-Create a `.env.local` file in the project root:
+Copy `.env.example` to `.env.local` and fill in the values:
 
-```env
-ANTHROPIC_API_KEY=your_api_key_here
-```
+| Variable | Required | Purpose |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Yes | Claude API key, used only on the server |
+| `GOOGLE_CLIENT_ID` | Yes | Google Identity Services client ID for sign-in |
+| `SESSION_SECRET` | Yes | At least 32 random characters; signs the session cookie (`openssl rand -base64 48`) |
+| `WORKSPACE_ALLOWED_EMAILS` | Recommended | Comma-separated Google accounts allowed in. If empty, any verified Google account can sign in and spend API credit |
+| `GENERATION_LIMIT_PER_HOUR` | No | Generations per account per hour, per server instance (default 30) |
+
+In the Google Cloud console, add each site origin (for example `https://efm-as-a-service.vercel.app` and `http://localhost:3000`) to the OAuth client's **Authorized JavaScript origins**.
 
 ### Run
 
@@ -68,13 +76,30 @@ ANTHROPIC_API_KEY=your_api_key_here
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+Open [http://localhost:3000](http://localhost:3000) and sign in with Google.
+
+## Security
+
+- `proxy.ts` sends every page to `/login` and returns 401 from every API route until the visitor signs in with Google. The API routes check the session again before calling Claude.
+- Sessions are HMAC-signed, HttpOnly, Secure cookies that last 8 hours.
+- Inputs are length-limited, the organization context is passed to the model as data inside tags, and each account has an hourly generation limit.
+- Model output is rendered with `react-markdown` without raw HTML, so it cannot inject markup or scripts.
+- When the browser stops reading (Stop button or closed tab), the server cancels the Claude request.
+
+## Generation
+
+- Model: `claude-opus-5-5` with adaptive thinking at `high` effort. On a safety refusal the API retries on Anthropic's recommended fallback model (`fallbacks: "default"`).
+- The shared system prompt is marked for prompt caching.
+- Up to 64,000 output tokens for a foundation model and 32,000 for an academy section. If a document reaches the limit, or the stream ends early, the app says so instead of presenting a cut-off document as complete.
+- `maxDuration` on the API routes is 300 seconds, the most the Vercel Hobby plan allows. On a Pro plan, raise it to 800 in `app/api/generate/route.ts` so the longest documents can finish.
 
 ## Tech Stack
 
 - **Framework:** Next.js 16 (App Router)
 - **Styling:** Tailwind CSS
-- **AI:** Anthropic Claude Sonnet 4.6 (streaming)
+- **AI:** Anthropic Claude Opus 5.5 via `@anthropic-ai/sdk` (streaming)
+- **Auth:** Google Identity Services + signed session cookie
+- **Markdown:** react-markdown + remark-gfm
 - **PDF Export:** jsPDF
 - **Word Export:** docx
 

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ARCH_GROUPS, type ArchDomain, type ArchGroup } from '@/lib/prompts';
 import ArchForm from '@/components/ArchForm';
+import SignOutButton from '@/components/SignOutButton';
 
 const GROUP_COLORS: Record<string, { tab: string; badge: string; card: string }> = {
   'cloud-infra': {
@@ -79,6 +80,7 @@ export default function Home() {
               <span className="w-1.5 h-1.5 rounded-full bg-green-500 inline-block" />
               {totalDomains} domains
             </div>
+            <SignOutButton />
           </div>
         </div>
       </header>
@@ -94,7 +96,7 @@ export default function Home() {
             </span>
           </h2>
           <p className="text-slate-400 text-sm max-w-xl mx-auto">
-            Select an architecture domain, provide your organisation context, and generate a complete Foundation Model — 18 deliverables including strategy, HLD/LLD, governance, maturity model, and roadmap.
+            Select an architecture domain, provide your organisation context, and generate a complete Foundation Model — 19 sections including strategy, HLD/LLD, governance, maturity model, and roadmap.
           </p>
         </div>
 

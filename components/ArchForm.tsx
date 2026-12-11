@@ -4,6 +4,8 @@ import { useState, useRef, useCallback } from 'react';
 import type { ArchDomain, ContextFields } from '@/lib/prompts';
 import { EXAMPLE_CONTEXTS } from '@/lib/prompts';
 import { downloadAsPdf, downloadAsWord } from '@/lib/export';
+import { outcomeMessage, runGeneration, type GenerationOutcome } from '@/lib/readGeneration';
+import Markdown from '@/components/Markdown';
 
 interface Props {
   domain: ArchDomain;
@@ -30,6 +32,7 @@ export default function ArchForm({ domain }: Props) {
   const [output, setOutput] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState('');
+  const [outcome, setOutcome] = useState<GenerationOutcome | null>(null);
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState<'pdf' | 'word' | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -46,35 +49,26 @@ export default function ArchForm({ domain }: Props) {
     if (!isReady || isGenerating) return;
     setError('');
     setOutput('');
+    setOutcome(null);
     setIsGenerating(true);
     abortRef.current = new AbortController();
 
     try {
-      const res = await fetch('/api/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domainId: domain.id, fields }),
-        signal: abortRef.current.signal,
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: 'Generation failed' }));
-        throw new Error(err.error || 'Generation failed');
-      }
-
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let accumulated = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        accumulated += decoder.decode(value, { stream: true });
-        setOutput(accumulated);
-        if (outputRef.current) outputRef.current.scrollTop = outputRef.current.scrollHeight;
-      }
+      const result = await runGeneration(
+        '/api/generate',
+        { domainId: domain.id, fields },
+        abortRef.current.signal,
+        (text) => {
+          setOutput(text);
+          if (outputRef.current) outputRef.current.scrollTop = outputRef.current.scrollHeight;
+        },
+      );
+      setOutcome(result.outcome);
     } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
+      if ((err as Error).name === 'AbortError') {
+        setOutcome('interrupted');
+      } else {
+        setOutcome(null);
         setError((err as Error).message || 'Something went wrong');
       }
     } finally {
@@ -87,6 +81,10 @@ export default function ArchForm({ domain }: Props) {
     abortRef.current?.abort();
     setIsGenerating(false);
   };
+
+  // Only finished (or length-truncated, with a warning) documents can be exported.
+  const exportable = !!output && !isGenerating && !error && (outcome === 'complete' || outcome === 'truncated');
+  const notice = !isGenerating && outcome ? outcomeMessage(outcome) : null;
 
   const copyOutput = async () => {
     if (!output) return;
@@ -144,7 +142,7 @@ export default function ArchForm({ domain }: Props) {
           </div>
         </div>
         <p className="text-xs text-slate-500 mt-2">
-          Generates 18 deliverables: Strategy · Architecture · Operating Model · Governance · Roadmap · CoE · Maturity Model · KPIs
+          Generates 19 sections: Executive Summary · Strategy · Architecture · Operating Model · Governance · Roadmap · CoE · Maturity Model · KPIs
         </p>
       </div>
 
@@ -222,7 +220,10 @@ export default function ArchForm({ domain }: Props) {
 
       {/* Error */}
       {error && (
-        <div className="bg-red-900/30 border border-red-700/50 rounded-xl p-4 text-red-300 text-sm">{error}</div>
+        <div role="alert" className="bg-red-900/30 border border-red-700/50 rounded-xl p-4 text-red-300 text-sm">{error}</div>
+      )}
+      {notice && !error && (
+        <div role="status" className="bg-amber-900/30 border border-amber-700/50 rounded-xl p-4 text-amber-200 text-sm">{notice}</div>
       )}
 
       {/* Output */}
@@ -241,7 +242,7 @@ export default function ArchForm({ domain }: Props) {
                 </span>
               )}
             </div>
-            {output && !isGenerating && (
+            {exportable && (
               <div className="flex gap-2">
                 <button onClick={copyOutput} className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-300 text-xs rounded-lg transition-colors">
                   {copied ? 'Copied!' : 'Copy'}
@@ -272,7 +273,7 @@ export default function ArchForm({ domain }: Props) {
             ref={outputRef}
             className="min-h-96 max-h-[640px] overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl p-5"
           >
-            {output ? <MarkdownRenderer content={output} /> : (
+            {output ? <Markdown content={output} /> : (
               <div className="flex items-center gap-3 text-slate-500 text-sm">
                 <span className="animate-spin inline-block">⟳</span>
                 Starting generation...
@@ -283,120 +284,4 @@ export default function ArchForm({ domain }: Props) {
       )}
     </div>
   );
-}
-
-// ─── Markdown renderer ────────────────────────────────────────────────────────
-
-function MarkdownRenderer({ content }: { content: string }) {
-  const lines = content.split('\n');
-  const elements: React.ReactNode[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-
-    if (line.startsWith('# ')) {
-      elements.push(
-        <h1 key={i} className="text-2xl font-bold text-white mt-6 mb-3 pb-2 border-b border-slate-700">
-          {line.slice(2)}
-        </h1>
-      );
-    } else if (line.startsWith('## ')) {
-      elements.push(
-        <h2 key={i} className="text-xl font-bold text-blue-300 mt-5 mb-2">{line.slice(3)}</h2>
-      );
-    } else if (line.startsWith('### ')) {
-      elements.push(
-        <h3 key={i} className="text-lg font-semibold text-slate-200 mt-4 mb-2">{line.slice(4)}</h3>
-      );
-    } else if (line.startsWith('#### ')) {
-      elements.push(
-        <h4 key={i} className="text-base font-semibold text-slate-300 mt-3 mb-1">{line.slice(5)}</h4>
-      );
-    } else if (/^[-*] /.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^[-*] /.test(lines[i])) { items.push(lines[i].slice(2)); i++; }
-      elements.push(
-        <ul key={`ul${i}`} className="list-disc list-inside space-y-1 text-slate-300 text-sm my-2 ml-2">
-          {items.map((item, j) => <li key={j} dangerouslySetInnerHTML={{ __html: inlineFormat(item) }} />)}
-        </ul>
-      );
-      continue;
-    } else if (/^\d+\.\s/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\d+\.\s/.test(lines[i])) { items.push(lines[i].replace(/^\d+\.\s/, '')); i++; }
-      elements.push(
-        <ol key={`ol${i}`} className="list-decimal list-inside space-y-1 text-slate-300 text-sm my-2 ml-2">
-          {items.map((item, j) => <li key={j} dangerouslySetInnerHTML={{ __html: inlineFormat(item) }} />)}
-        </ol>
-      );
-      continue;
-    } else if (/^-{3,}$/.test(line.trim()) || /^={3,}$/.test(line.trim())) {
-      elements.push(<hr key={i} className="border-slate-700 my-4" />);
-    } else if (line.startsWith('> ')) {
-      elements.push(
-        <blockquote key={i} className="border-l-4 border-blue-500 pl-4 italic text-slate-400 text-sm my-3">
-          {line.slice(2)}
-        </blockquote>
-      );
-    } else if (line.startsWith('```')) {
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].startsWith('```')) { codeLines.push(lines[i]); i++; }
-      elements.push(
-        <pre key={`code${i}`} className="bg-slate-950 rounded-lg p-4 text-xs text-green-300 overflow-x-auto my-3">
-          <code>{codeLines.join('\n')}</code>
-        </pre>
-      );
-    } else if (line.startsWith('|')) {
-      const tableLines: string[] = [];
-      while (i < lines.length && lines[i].startsWith('|')) { tableLines.push(lines[i]); i++; }
-      if (tableLines.length >= 2) {
-        const headers = tableLines[0].split('|').filter(Boolean).map((h) => h.trim());
-        const rows = tableLines.slice(2).filter((r) => !/^\|[\s:|-]+\|$/.test(r))
-          .map((row) => row.split('|').filter(Boolean).map((c) => c.trim()));
-        elements.push(
-          <div key={`tbl${i}`} className="overflow-x-auto my-4">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-800">
-                  {headers.map((h, j) => (
-                    <th key={j} className="border border-slate-600 px-3 py-2 text-left text-slate-300 font-semibold">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row, j) => (
-                  <tr key={j} className={j % 2 === 0 ? 'bg-slate-900' : 'bg-slate-800/50'}>
-                    {row.map((cell, k) => (
-                      <td key={k} className="border border-slate-700 px-3 py-2 text-slate-300" dangerouslySetInnerHTML={{ __html: inlineFormat(cell) }} />
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      }
-      continue;
-    } else if (line.trim() === '') {
-      elements.push(<div key={i} className="h-2" />);
-    } else {
-      elements.push(
-        <p key={i} className="text-slate-300 text-sm leading-relaxed"
-          dangerouslySetInnerHTML={{ __html: inlineFormat(line) }} />
-      );
-    }
-
-    i++;
-  }
-
-  return <div className="space-y-1">{elements}</div>;
-}
-
-function inlineFormat(text: string): string {
-  return text
-    .replace(/\*\*(.+?)\*\*/g, '<strong class="text-white font-semibold">$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em class="text-slate-200">$1</em>')
-    .replace(/`(.+?)`/g, '<code class="bg-slate-700 px-1.5 py-0.5 rounded text-xs text-green-300">$1</code>');
 }

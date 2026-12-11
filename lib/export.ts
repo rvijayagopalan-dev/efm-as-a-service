@@ -294,7 +294,8 @@ export async function downloadAsPdf(
         // Data rows
         tok.rows.forEach((row, ri) => {
           guard(CELL + 2);
-          ri % 2 === 0 ? doc.setFillColor(239, 246, 255) : doc.setFillColor(255, 255, 255);
+          if (ri % 2 === 0) doc.setFillColor(239, 246, 255);
+          else doc.setFillColor(255, 255, 255);
           doc.rect(ML, y, CW, CELL, 'F');
           doc.setFont('helvetica', 'normal');
           doc.setFontSize(9);
@@ -529,7 +530,7 @@ export async function downloadAsWord(
           (row, ri) =>
             new TableRow({
               children: row.slice(0, cols).map(
-                (cell, ci) =>
+                (cell) =>
                   new TableCell({
                     children: [new Paragraph({ children: parseInline(cell) })],
                     shading:

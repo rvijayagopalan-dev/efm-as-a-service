@@ -1,11 +1,3 @@
-18 of 774
-[MetaPrompt] Business Architecture Excellence
-Inbox
-
-Vijayagopalan Raveendran <rvijayagopalan.dev@gmail.com>
-4:00 PM (5 hours ago)
-to me
-
 MASTER META-PROMPT
 ENTERPRISE BUSINESS ARCHITECTURE OFFICE & BUSINESS ARCHITECTURE CENTER OF EXCELLENCE (BACoE)
 This meta-prompt transforms a simple request such as:
